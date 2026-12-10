@@ -14,6 +14,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Grace period before closing so the TV processes the key (mirrors what
 /// other client libraries do; closing immediately can drop the command).
 const SEND_GRACE: Duration = Duration::from_millis(700);
+/// How long `send_raw` keeps printing events after sending its payload.
+const RAW_EVENT_WINDOW: Duration = Duration::from_secs(2);
 
 /// Screen power state as far as the remote channel can tell.
 pub enum Power {
@@ -65,17 +67,13 @@ pub async fn send_raw(config: &Config, payload: &str) -> Result<()> {
         .send(Message::text(value.to_string()))
         .await
         .context("sending payload")?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        let message = tokio::time::timeout_at(deadline, socket.next()).await;
-        match message {
-            Ok(Some(message)) => {
-                if let Message::Text(text) = message.context("reading websocket message")? {
-                    println!("{text}");
-                }
-            }
-            Ok(None) | Err(_) => break, // closed or deadline reached
-        }
+    let deadline = tokio::time::Instant::now() + RAW_EVENT_WINDOW;
+    // Stops when the socket closes or the deadline is reached.
+    while let Ok(Some(message)) = tokio::time::timeout_at(deadline, socket.next()).await {
+        let Message::Text(text) = message.context("reading websocket message")? else {
+            continue;
+        };
+        println!("{text}");
     }
     let _ = socket.close(None).await;
     Ok(())
